@@ -81,6 +81,12 @@ public final class ZipArchive {
         guard i >= 0 else { throw UnpackError.corrupt("no end-of-archive record") }
 
         let eocdPos = tailStart + UInt64(i)
+        // Spanned zip (x.z01 … x.zip, read back to back): offsets count from the start of their own part.
+        let lastDisk = Int(tail.u16(i + 4))
+        let spanned = lastDisk > 0 && lastDisk + 1 == fh.partStarts.count
+        guard lastDisk == 0 || spanned else { throw UnpackError.missingPart("This is part \(lastDisk + 1) of a multi-part zip; the earlier parts (.z01, .z02…) are missing") }
+        func diskStart(_ d: Int) -> UInt64 { spanned && d < fh.partStarts.count ? fh.partStarts[d] : 0 }
+        var cdDisk = Int(tail.u16(i + 6))
         var count = UInt64(tail.u16(i + 10))
         var cdSize = UInt64(tail.u32(i + 12))
         var cdOffset = UInt64(tail.u32(i + 16))
@@ -89,16 +95,19 @@ public final class ZipArchive {
         if count == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF, eocdPos >= 20 {
             let loc = try read(fh, at: eocdPos - 20, count: 20)
             if loc.u32(0) == 0x0706_4B50 {
-                let rec = try read(fh, at: loc.u64(8), count: 56)
+                let rec = try read(fh, at: diskStart(Int(loc.u32(4))) + loc.u64(8), count: 56)
                 guard rec.u32(0) == 0x0606_4B50 else { throw UnpackError.corrupt("bad Zip64 record") }
                 count = rec.u64(32); cdSize = rec.u64(40); cdOffset = rec.u64(48)
+                cdDisk = Int(rec.u32(20))
                 isZip64 = true
             }
         }
 
         // Data prepended to the archive (self-extractors etc.) shifts every offset.
         var shift: UInt64 = 0
-        if !isZip64, cdOffset + cdSize < eocdPos { shift = eocdPos - (cdOffset + cdSize) }
+        if spanned {
+            cdOffset += diskStart(cdDisk)
+        } else if !isZip64, cdOffset + cdSize < eocdPos { shift = eocdPos - (cdOffset + cdSize) }
 
         guard cdSize < 512 << 20, cdOffset + shift + cdSize <= size else { throw UnpackError.corrupt("bad directory size") }
         let cd = try read(fh, at: cdOffset + shift, count: Int(cdSize))
@@ -115,6 +124,7 @@ public final class ZipArchive {
             var usize = UInt64(cd.u32(p + 24))
             let nLen = Int(cd.u16(p + 28)), eLen = Int(cd.u16(p + 30)), cLen = Int(cd.u16(p + 32))
             var offset = UInt64(cd.u32(p + 42))
+            var disk = Int(cd.u16(p + 34))
             guard p + 46 + nLen + eLen + cLen <= cd.count else { throw UnpackError.corrupt("truncated directory") }
             let rawName = Array(cd[(p + 46)..<(p + 46 + nLen)])
             let extra = Array(cd[(p + 46 + nLen)..<(p + 46 + nLen + eLen)])
@@ -132,6 +142,7 @@ public final class ZipArchive {
                     if usize == 0xFFFF_FFFF, q + 8 <= body.count { usize = body.u64(q); q += 8 }
                     if csize == 0xFFFF_FFFF, q + 8 <= body.count { csize = body.u64(q); q += 8 }
                     if offset == 0xFFFF_FFFF, q + 8 <= body.count { offset = body.u64(q); q += 8 }
+                    if disk == 0xFFFF, q + 4 <= body.count { disk = Int(body.u32(q)) }
                 case 0x9901 where body.count >= 7:
                     aes = .init(vendorVersion: body.u16(0), strength: body[4], actualMethod: body.u16(5))
                 case 0x7075 where body.count > 5:
@@ -145,7 +156,7 @@ public final class ZipArchive {
                 .replacingOccurrences(of: "\\", with: "/")
             entries.append(ZipEntry(path: name, uncompressedSize: usize, compressedSize: csize, flags: flags,
                                     method: method, modTime: modTime, crc32: crc,
-                                    localHeaderOffset: offset + shift, aes: aes))
+                                    localHeaderOffset: offset + shift + diskStart(disk), aes: aes))
             p += 46 + nLen + eLen + cLen
         }
         return entries
@@ -284,6 +295,7 @@ public final class ZipArchive {
 final class SegmentedFile {
     private let handles: [FileHandle]
     private let starts: [UInt64]     // offset of each segment in the whole
+    var partStarts: [UInt64] { starts }
     let size: UInt64
     private var position: UInt64 = 0
 

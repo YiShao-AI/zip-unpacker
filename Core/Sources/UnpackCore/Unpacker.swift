@@ -154,11 +154,12 @@ public struct Unpacker {
         let first = archiveParts[0]
         let kind: ArchiveKind = Volumes.isSpannedZip(first) ? .zip : ArchiveKind.detect(first)
         switch kind {
-        case .zip where Volumes.isSpannedZip(first):
-            try extractWithEngine("zip", parts: archiveParts, into: dest, depth: depth, state: state)
         case .zip:
+            // A spanned zip (x.z01 … x.zip) is read back to back by the built-in reader, which knows GBK names;
+            // 7-Zip is still opened on the last part alone and finds the others itself.
+            let zipParts = Volumes.isSpannedZip(first) ? try Volumes.spannedParts(of: first) : archiveParts
             do {
-                try extractZip(parts: archiveParts, into: dest, depth: depth, state: state)
+                try extractZip(parts: zipParts, into: dest, depth: depth, state: state)
             } catch let original as UnpackError {
                 // Zip methods the built-in reader lacks (Deflate64, BZip2, LZMA, PPMd, XZ, Zstd) and odd layouts.
                 guard case .unsupportedMethod = original else {

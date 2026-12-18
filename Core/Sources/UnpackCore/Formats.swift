@@ -139,7 +139,24 @@ public enum Volumes {
         return false
     }
 
-    /// True for a spanned zip ("x.zip" next to "x.z01"), which only 7-Zip can read.
+    /// The parts of a spanned zip in reading order: x.z01, x.z02 … then `last` (x.zip).
+    static func spannedParts(of last: URL) throws -> [URL] {
+        let dir = last.deletingLastPathComponent()
+        let stem = last.deletingPathExtension().lastPathComponent.lowercased()
+        var byNumber: [Int: URL] = [:]
+        for f in FolderOps.contents(dir) where f.deletingPathExtension().lastPathComponent.lowercased() == stem {
+            if let v = letterVolume(f), v.letter == "z", v.number > 0 { byNumber[v.number] = f }
+        }
+        let top = byNumber.keys.max() ?? 0
+        let missing = (1...max(top, 1)).filter { byNumber[$0] == nil }
+        guard missing.isEmpty else {
+            throw UnpackError.missingPart("“\(last.lastPathComponent)” is missing " +
+                missing.map { String(format: ".z%02d", $0) }.joined(separator: ", "))
+        }
+        return (1...top).map { byNumber[$0]! } + [last]
+    }
+
+    /// True for a spanned zip ("x.zip" next to "x.z01").
     static func isSpannedZip(_ url: URL) -> Bool {
         guard url.pathExtension.lowercased() == "zip" else { return false }
         let sib = url.deletingPathExtension().appendingPathExtension("z01")
