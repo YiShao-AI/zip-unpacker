@@ -104,6 +104,41 @@ public enum Volumes {
         }
     }
 
+    /// Uploaders rename the last part of a spanned zip so cloud drives don't flag it ("x.zi删除p" = "delete 删除",
+    /// "x.zip1", …). A file next to "x.z01" whose extension isn't a volume one and that ends with the zip end
+    /// record of a multi-disk set is renamed back to "x.zip". Returns `files` with the new names.
+    @discardableResult
+    public static func restoreDisguisedZips(_ files: [URL]) -> [URL] {
+        let names = Set(files.map { $0.lastPathComponent.lowercased() })
+        return files.map { url in
+            let ext = url.pathExtension.lowercased()
+            guard !ext.isEmpty, ext != "zip", letterVolume(url) == nil else { return url }
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard !stem.isEmpty, names.contains(stem.lowercased() + ".z01"),
+                  !names.contains(stem.lowercased() + ".zip"), endsLikeLastZipDisk(url) else { return url }
+            let target = url.deletingLastPathComponent().appendingPathComponent(stem + ".zip")
+            return (try? FileManager.default.moveItem(at: url, to: target)) != nil ? target : url
+        }
+    }
+
+    /// The file ends with a zip end-of-central-directory record written on a disk after the first.
+    static func endsLikeLastZipDisk(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        guard let size = try? fh.seekToEnd(), size >= 22 else { return false }
+        let want = min(size, 22 + 65_535)
+        try? fh.seek(toOffset: size - want)
+        let b = [UInt8]((try? fh.read(upToCount: Int(want))) ?? Data())
+        var i = b.count - 22
+        while i >= 0 {
+            if b[i] == 0x50, b[i + 1] == 0x4B, b[i + 2] == 0x05, b[i + 3] == 0x06 {
+                return Int(b[i + 4]) | Int(b[i + 5]) << 8 > 0
+            }
+            i -= 1
+        }
+        return false
+    }
+
     /// True for a spanned zip ("x.zip" next to "x.z01"), which only 7-Zip can read.
     static func isSpannedZip(_ url: URL) -> Bool {
         guard url.pathExtension.lowercased() == "zip" else { return false }

@@ -75,7 +75,8 @@ public struct Unpacker {
         if FolderOps.isDirectory(input) {
             return try unpackFolder(input, into: outputRoot, failure: failure, onProgress: onProgress, progress: progress)
         }
-        guard ArchiveKind.detect(input).isArchive else { throw UnpackError.notAnArchive }
+        // The last part of a spanned zip starts mid-data, so it has no signature to detect.
+        guard ArchiveKind.detect(input).isArchive || Volumes.isSpannedZip(input) else { throw UnpackError.notAnArchive }
 
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("unpack-\(UUID().uuidString)", isDirectory: true)
@@ -151,7 +152,7 @@ public struct Unpacker {
         state.layers = max(state.layers, depth)
         state.failure.layer = depth
         let first = archiveParts[0]
-        let kind = ArchiveKind.detect(first)
+        let kind: ArchiveKind = Volumes.isSpannedZip(first) ? .zip : ArchiveKind.detect(first)
         switch kind {
         case .zip where Volumes.isSpannedZip(first):
             try extractWithEngine("zip", parts: archiveParts, into: dest, depth: depth, state: state)
@@ -299,7 +300,8 @@ public struct Unpacker {
             }
         }
 
-        for (folder, list) in byFolder.sorted(by: { $0.key.path < $1.key.path }) {
+        for (folder, found) in byFolder.sorted(by: { $0.key.path < $1.key.path }) {
+            let list = Volumes.restoreDisguisedZips(found)
             let siblings = Set(list.map { $0.lastPathComponent.lowercased() })
             for set in SplitArchive.sets(in: list) {
                 consumed.formUnion(set.parts)
@@ -316,7 +318,7 @@ public struct Unpacker {
                 guard !Self.zipBasedDocuments.contains(file.pathExtension.lowercased()) else { continue }
                 let role = Volumes.role(file, siblings: siblings)
                 if role == .later { continue }                   // read through the first volume
-                guard ArchiveKind.detect(file).isArchive else { continue }
+                guard role == .first || ArchiveKind.detect(file).isArchive else { continue }
                 let members = role == .first ? Volumes.members(of: file) : [file]
                 consumed.formUnion(members)
                 try open([file], named: file, removing: members)

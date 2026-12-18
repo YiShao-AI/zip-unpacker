@@ -89,6 +89,8 @@ final class Library: ObservableObject {
     }
 
     func refresh() {
+        // "x.zi删除p" next to "x.z01" → "x.zip", so the spanned zip shows as one item.
+        Volumes.restoreDisguisedZips(list(pendingDir).filter { !$0.isDirectory }.map(\.url))
         let items = list(pendingDir)
         let splitSets = SplitArchive.sets(in: items.filter { !$0.isDirectory }.map(\.url))
         pending = items.filter { !joining.contains($0.name) }

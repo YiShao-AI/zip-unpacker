@@ -121,6 +121,54 @@ final class FormatTests: XCTestCase {
         XCTAssertEqual(Unpacker.folderName(for: "dance.7z.001"), "dance")
     }
 
+    /// Copies the spanned fixture into a fresh folder as `<stem>.z01` + `lastName`.
+    func spannedSet(stem: String, lastName: String) throws -> URL {
+        let dir = out.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fx("span.z01"), to: dir.appendingPathComponent(stem + ".z01"))
+        try FileManager.default.copyItem(at: fx("span.zlast"), to: dir.appendingPathComponent(lastName))
+        return dir
+    }
+
+    func assertSpannedClip(_ r: UnpackReport, file: StaticString = #filePath, line: UInt = #line) throws {
+        let video = r.files.first { $0.lastPathComponent == "11月.mp4" }
+        XCTAssertNotNil(video, "\(names(r))", file: file, line: line)
+        if let v = video { XCTAssertEqual(try Data(contentsOf: v), try Data(contentsOf: fx("spanclip.bin")), file: file, line: line) }
+    }
+
+    func testSpannedZip() throws {
+        // The last part starts mid-data: no signature, found through its .z01 sibling.
+        let dir = try spannedSet(stem: "11月", lastName: "11月.zip")
+        XCTAssertEqual(ArchiveKind.detect(dir.appendingPathComponent("11月.zip")), .other)
+        try assertSpannedClip(Unpacker(passwords: []).unpack(dir.appendingPathComponent("11月.zip"), into: out.appendingPathComponent("o")))
+    }
+
+    func testDisguisedSpannedZipIsRenamed() throws {
+        let dir = try spannedSet(stem: "11月", lastName: "11月.zi删除p")
+        try Data("x".utf8).write(to: dir.appendingPathComponent("11月.txt"))    // a sibling that isn't a zip stays
+        let files = FolderOps.contents(dir)
+        let fixed = Volumes.restoreDisguisedZips(files)
+        let now = Set(FolderOps.contents(dir).map(\.lastPathComponent))
+        XCTAssertEqual(now, ["11月.z01", "11月.zip", "11月.txt"])
+        XCTAssertTrue(fixed.contains { $0.lastPathComponent == "11月.zip" })
+        try assertSpannedClip(Unpacker(passwords: []).unpack(dir.appendingPathComponent("11月.zip"), into: out.appendingPathComponent("o")))
+    }
+
+    func testDisguisedSpannedZipInsideZip() throws {
+        // Baidu layout seen 2026-12-18: 11月/11月.z01 + 11月/11月.zi删除p inside the downloaded zip.
+        let r = try unpack("zip-with-spanned.zip", [])
+        try assertSpannedClip(r)
+        XCTAssertFalse(r.files.contains { $0.pathExtension.lowercased() == "z01" || $0.lastPathComponent.contains("删除") }, "\(names(r))")
+    }
+
+    func testDisguisedSpannedFolderInInbox() throws {
+        // A folder of parts dropped into the Inbox (or moved back from a batch) is unpacked in place.
+        let dir = try spannedSet(stem: "11月", lastName: "11月.zi删除p")
+        let r = try Unpacker(passwords: []).unpack(dir, into: out.appendingPathComponent("o"))
+        try assertSpannedClip(r)
+        XCTAssertEqual(r.failedInside, [])
+    }
+
     func testNested7zInZip() throws {
         let r = try unpack("zip-with-7z.zip")
         try assertPayload(r, "7z in zip")
